@@ -68,6 +68,14 @@ MODELS: dict[str, tuple[str, int]] = {
 
 NO_PROBE = 63536
 
+# Seconds before a pairing attempt, or one round of GATT reads/writes, is given up.
+PAIR_TIMEOUT = 20
+STEP_TIMEOUT = 10
+
+
+def _describe(err: BaseException) -> str:
+    return str(err) or ("timed out" if isinstance(err, TimeoutError) else type(err).__name__)
+
 
 class IGrillError(Exception):
     """Talking to the iGrill failed."""
@@ -179,29 +187,32 @@ class IGrillDevice:
                 raise
 
     async def _login(self, client: BleakClient) -> None:
-        """Do the challenge/response, pairing once if the iGrill refuses us."""
+        """Pair, then do the challenge/response login.
+
+        The iGrill 2 ignores the login write on an unencrypted link: the write
+        just hangs until the iGrill drops the connection. So pair (which also
+        encrypts the link) first, and time out every step instead of hanging.
+        """
         self._find_characteristics()
+        await self._pair(client)
         try:
-            await self._authenticate()
-            await self._read_unit()
-            return
+            async with asyncio.timeout(STEP_TIMEOUT):
+                await self._authenticate()
+                await self._read_unit()
         except (BleakError, TimeoutError) as err:
-            first_error = err
-        # Some iGrills (or BlueZ setups) only answer an encrypted, bonded link.
-        _LOGGER.debug(
-            "iGrill %s refused login (%s); pairing and retrying", self.address, first_error
-        )
+            raise IGrillError("authenticate", f"Login failed: {_describe(err)}") from err
+
+    async def _pair(self, client: BleakClient) -> None:
+        """Pair/encrypt the link. Best effort: a failure is logged, then login is tried anyway."""
         try:
-            await client.pair()
-        except (BleakError, TimeoutError, NotImplementedError) as err:
-            raise IGrillError(
-                "pair", f"Login refused ({first_error}) and pairing failed ({err})"
-            ) from err
-        try:
-            await self._authenticate()
-            await self._read_unit()
+            async with asyncio.timeout(PAIR_TIMEOUT):
+                await client.pair()
+        except NotImplementedError:
+            _LOGGER.debug("Pairing not supported on this Bluetooth adapter or proxy")
         except (BleakError, TimeoutError) as err:
-            raise IGrillError("authenticate", f"Login refused, even after pairing: {err}") from err
+            _LOGGER.warning("Pairing with iGrill %s failed: %s", self.address, _describe(err))
+        else:
+            _LOGGER.debug("Paired with iGrill %s", self.address)
 
     def _find_characteristics(self) -> None:
         assert self._client is not None
@@ -254,20 +265,22 @@ class IGrillDevice:
         async with self._lock:
             client = self._require_client()
             try:
-                await self._read_unit()
-                battery = None
-                if self._battery_char is not None:
-                    raw = await client.read_gatt_char(self._battery_char)
-                    battery = raw[0] if raw else None
-                probes = [
-                    decode_temperature(await client.read_gatt_char(c)) for c in self._probe_chars
-                ]
-                targets = [
-                    decode_target(await client.read_gatt_char(c)) if c is not None else None
-                    for c in self._target_chars
-                ]
+                async with asyncio.timeout(STEP_TIMEOUT):
+                    await self._read_unit()
+                    battery = None
+                    if self._battery_char is not None:
+                        raw = await client.read_gatt_char(self._battery_char)
+                        battery = raw[0] if raw else None
+                    probes = [
+                        decode_temperature(await client.read_gatt_char(c))
+                        for c in self._probe_chars
+                    ]
+                    targets = [
+                        decode_target(await client.read_gatt_char(c)) if c is not None else None
+                        for c in self._target_chars
+                    ]
             except (BleakError, TimeoutError) as err:
-                raise IGrillError("read", f"Reading the iGrill failed: {err}") from err
+                raise IGrillError("read", f"Reading the iGrill failed: {_describe(err)}") from err
         assert self.model is not None
         return IGrillData(
             model=self.model,
@@ -288,9 +301,10 @@ class IGrillDevice:
             if char is None:
                 raise IGrillError("write", f"Probe {probe} has no target setting")
             try:
-                await client.write_gatt_char(char, encode_target(value), response=True)
+                async with asyncio.timeout(STEP_TIMEOUT):
+                    await client.write_gatt_char(char, encode_target(value), response=True)
             except (BleakError, TimeoutError) as err:
-                raise IGrillError("write", f"Setting the target failed: {err}") from err
+                raise IGrillError("write", f"Setting the target failed: {_describe(err)}") from err
 
     def _require_client(self) -> BleakClient:
         if self._client is None or not self._client.is_connected:

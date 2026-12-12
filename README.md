@@ -42,9 +42,10 @@ Under **Configure** you can change how often it is read (default every 5 seconds
 
 - **Not found:** check the iGrill is on and in range of your Home Assistant
   host or a Bluetooth proxy, and that the Weber app isn't connected.
-- **Connects but no readings:** some BlueZ setups need a bond. The integration
-  tries pairing on its own; if that fails, run `bluetoothctl pair <address>`
-  once on the Home Assistant host.
+- **Connects but times out logging in:** the iGrill 2 only accepts the login on
+  a paired (encrypted) link. The integration pairs before logging in; if the log
+  says pairing failed, run `bluetoothctl pair <address>` once on the Home
+  Assistant host, or switch the iGrill off and on and try again.
 - **Check the iGrill outside Home Assistant:** `tools/igrill_probe.py` connects,
   logs in and prints every probe. See [PROTOCOL.md](PROTOCOL.md) for doing the
   same by hand with `bluetoothctl`.

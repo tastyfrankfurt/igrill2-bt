@@ -59,6 +59,7 @@ $ bluetoothctl
 [bluetooth]# scan on                 # wait for "iGrill_V2 XX:XX:XX:XX:XX:XX"
 [bluetooth]# scan off
 [bluetooth]# connect XX:XX:XX:XX:XX:XX
+[bluetooth]# pair XX:XX:XX:XX:XX:XX    # the iGrill 2 ignores the login on an unpaired link
 [iGrill_V2]# menu gatt
 [iGrill_V2]# list-attributes         # look for the a5c50000 service, which means iGrill 2
 
@@ -75,7 +76,8 @@ $ bluetoothctl
 [iGrill_V2]# read                    # 0x17 0x00 = 23 degrees, 0x30 0xf8 = unplugged
 ```
 
-The login has to be redone after every reconnect. If the reads are refused
-even after logging in, run `pair XX:XX:...` in bluetoothctl once and try again.
+The login has to be redone after every reconnect; pairing only once. Without
+pairing first, the first login write just hangs until the iGrill disconnects
+(seen on a real iGrill 2 behind BlueZ).
 
 `tools/igrill_probe.py` does all of this for you and prints every probe.

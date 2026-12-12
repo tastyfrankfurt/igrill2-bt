@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from bleak import BleakClient
 from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -29,6 +30,8 @@ from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 _LOGGER = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 AUTH_SERVICE = "64ac0000-4a4b-4b58-9f37-94d3c52ffdf7"
 FIRMWARE_VERSION = "64ac0001-4a4b-4b58-9f37-94d3c52ffdf7"
@@ -195,12 +198,14 @@ class IGrillDevice:
         """
         self._find_characteristics()
         await self._pair(client)
+        await self._authenticate()
         try:
             async with asyncio.timeout(STEP_TIMEOUT):
-                await self._authenticate()
                 await self._read_unit()
         except (BleakError, TimeoutError) as err:
-            raise IGrillError("authenticate", f"Login failed: {_describe(err)}") from err
+            raise IGrillError(
+                "authenticate", f"Logged in, but reading the unit failed: {_describe(err)}"
+            ) from err
 
     async def _pair(self, client: BleakClient) -> None:
         """Pair/encrypt the link. Best effort: a failure is logged, then login is tried anyway."""
@@ -221,6 +226,17 @@ class IGrillDevice:
         if found is None:
             raise IGrillError("model", "This device has no known iGrill temperature service")
         service_uuid, self.model, self.num_probes = found
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            for srv in services:
+                for char in srv.characteristics:
+                    _LOGGER.debug(
+                        "iGrill %s service %s char %s handle %s: %s",
+                        self.address,
+                        srv.uuid,
+                        char.uuid,
+                        char.handle,
+                        ",".join(char.properties),
+                    )
         service = services.get_service(service_uuid)
         assert service is not None
         probes = []
@@ -238,11 +254,34 @@ class IGrillDevice:
         self._battery_char = battery.get_characteristic(BATTERY_LEVEL) if battery else None
 
     async def _authenticate(self) -> None:
-        assert self._client is not None
-        await self._client.write_gatt_char(APP_CHALLENGE, bytes(16), response=True)
-        challenge = await self._client.read_gatt_char(DEVICE_CHALLENGE)
-        await self._client.write_gatt_char(DEVICE_RESPONSE, bytes(challenge), response=True)
+        """Challenge/response login, one timed and logged step at a time."""
+        client = self._client
+        assert client is not None
+        # response=None lets Bleak pick the write type the characteristic
+        # advertises, rather than waiting for an acknowledgement it may never send.
+        await self._login_step(
+            "write app challenge", client.write_gatt_char(APP_CHALLENGE, bytes(16), None)
+        )
+        challenge = await self._login_step(
+            "read device challenge", client.read_gatt_char(DEVICE_CHALLENGE)
+        )
+        await self._login_step(
+            "write device response",
+            client.write_gatt_char(DEVICE_RESPONSE, bytes(challenge), None),
+        )
         _LOGGER.debug("Logged in to iGrill %s", self.address)
+
+    async def _login_step(self, name: str, op: Awaitable[T]) -> T:
+        _LOGGER.debug("iGrill %s login: %s", self.address, name)
+        try:
+            async with asyncio.timeout(STEP_TIMEOUT):
+                result = await op
+        except (BleakError, TimeoutError) as err:
+            raise IGrillError(
+                "authenticate", f"Login failed at '{name}': {_describe(err)}"
+            ) from err
+        _LOGGER.debug("iGrill %s login: %s done", self.address, name)
+        return result
 
     async def _read_unit(self) -> None:
         assert self._client is not None

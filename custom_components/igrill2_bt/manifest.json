@@ -7,6 +7,10 @@
       "connectable": true
     }
   ],
+  "categories": [
+    "appliances_cleaning.cooking",
+    "sensors.temperature_humidity"
+  ],
   "codeowners": [
     "@tastyfrankfurt"
   ],

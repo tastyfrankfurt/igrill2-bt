@@ -172,23 +172,36 @@ class IGrillDevice:
                     raise IGrillError("connect", f"Could not connect: {err}") from err
             self._client = client
             try:
-                self._find_characteristics()
-                await self._authenticate()
-                try:
-                    await self._read_unit()
-                except BleakError:
-                    # Some BlueZ setups need a bond before the iGrill answers.
-                    _LOGGER.debug("Read refused after login; pairing and retrying")
-                    await client.pair()
-                    await self._authenticate()
-                    await self._read_unit()
+                await self._login(client)
                 self.firmware = await self._read_firmware()
             except IGrillError:
                 await self._drop()
                 raise
-            except (BleakError, TimeoutError) as err:
-                await self._drop()
-                raise IGrillError("authenticate", f"Login to the iGrill failed: {err}") from err
+
+    async def _login(self, client: BleakClient) -> None:
+        """Do the challenge/response, pairing once if the iGrill refuses us."""
+        self._find_characteristics()
+        try:
+            await self._authenticate()
+            await self._read_unit()
+            return
+        except (BleakError, TimeoutError) as err:
+            first_error = err
+        # Some iGrills (or BlueZ setups) only answer an encrypted, bonded link.
+        _LOGGER.debug(
+            "iGrill %s refused login (%s); pairing and retrying", self.address, first_error
+        )
+        try:
+            await client.pair()
+        except (BleakError, TimeoutError, NotImplementedError) as err:
+            raise IGrillError(
+                "pair", f"Login refused ({first_error}) and pairing failed ({err})"
+            ) from err
+        try:
+            await self._authenticate()
+            await self._read_unit()
+        except (BleakError, TimeoutError) as err:
+            raise IGrillError("authenticate", f"Login refused, even after pairing: {err}") from err
 
     def _find_characteristics(self) -> None:
         assert self._client is not None

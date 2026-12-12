@@ -39,6 +39,7 @@ class IGrillConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovered: dict[str, str] = {}
         self._address: str | None = None
         self._name = DEFAULT_NAME
+        self._error_detail = ""
 
     @staticmethod
     @callback
@@ -68,7 +69,7 @@ class IGrillConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema({vol.Optional(CONF_NAME, default=self._name): str}),
-            description_placeholders={"name": self._name},
+            description_placeholders={"name": self._name, "error": self._error_detail},
             errors=errors,
         )
 
@@ -106,6 +107,7 @@ class IGrillConfigFlow(ConfigFlow, domain=DOMAIN):
                     vol.Optional(CONF_NAME): str,
                 }
             ),
+            description_placeholders={"error": self._error_detail},
             errors=errors,
         )
 
@@ -121,8 +123,15 @@ class IGrillConfigFlow(ConfigFlow, domain=DOMAIN):
         try:
             await device.connect()
         except IGrillError as err:
-            _LOGGER.warning("Could not set up iGrill %s: %s", self._address, err)
+            _LOGGER.warning(
+                "Could not set up iGrill %s at step %s: %s", self._address, err.step, err
+            )
+            self._error_detail = str(err)
             return "not_igrill" if err.step == "model" else "cannot_connect"
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.exception("Unexpected error setting up iGrill %s", self._address)
+            self._error_detail = f"{type(err).__name__}: {err}"
+            return "cannot_connect"
         finally:
             await device.disconnect()
         return None

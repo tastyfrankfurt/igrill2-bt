@@ -19,8 +19,8 @@
       }
     },
     "error": {
-      "not_found": "Home Assistant can't see that iGrill. Check it is on, in range, and not connected to the Weber app.",
-      "cannot_connect": "The iGrill was found but did not accept the connection. Close the Weber app and try again.",
+      "not_found": "Home Assistant can't see that iGrill as connectable. Check it is on, in range of your Home Assistant Bluetooth or an active ESPHome proxy, and not connected to the Weber app.",
+      "cannot_connect": "The iGrill was found but the connection failed: {error}. Close the Weber app on every phone and try again.",
       "not_igrill": "That device doesn't look like an iGrill."
     },
     "abort": {

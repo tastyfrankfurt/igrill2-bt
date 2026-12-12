@@ -67,7 +67,7 @@ class FakeClient:
             raise value
         return bytearray(value)
 
-    async def write_gatt_char(self, char, data, response=False) -> None:
+    async def write_gatt_char(self, char, data, response=None) -> None:
         uuid = char if isinstance(char, str) else char.uuid
         self.writes.append((uuid, bytes(data)))
 
@@ -141,7 +141,7 @@ async def test_pairs_before_login() -> None:
     order: list[str] = []
     real_write = client.write_gatt_char
 
-    async def write(char, data, response=False) -> None:
+    async def write(char, data, response=None) -> None:
         order.append(f"write {char}")
         await real_write(char, data, response)
 
@@ -173,7 +173,7 @@ async def test_hanging_login_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ig, "STEP_TIMEOUT", 0.05)
     client = FakeClient(_values())
 
-    async def hang(char, data, response=False) -> None:
+    async def hang(char, data, response=None) -> None:
         await asyncio.sleep(10)
 
     client.write_gatt_char = hang
@@ -181,5 +181,6 @@ async def test_hanging_login_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ig.IGrillError) as err:
         await device.connect(client)
     assert err.value.step == "authenticate"
+    assert "write app challenge" in str(err.value)
     assert "timed out" in str(err.value)
     client.disconnect.assert_awaited()

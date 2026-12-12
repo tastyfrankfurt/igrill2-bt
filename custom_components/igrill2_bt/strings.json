@@ -1,0 +1,51 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add a Weber iGrill",
+        "description": "Turn the iGrill on and close the Weber app on your phone, because the iGrill only talks to one device at a time.",
+        "data": {
+          "address": "iGrill",
+          "name": "Name"
+        }
+      },
+      "confirm": {
+        "title": "Add {name}?",
+        "description": "Close the Weber app on your phone first, because the iGrill only talks to one device at a time.",
+        "data": {
+          "name": "Name"
+        }
+      }
+    },
+    "error": {
+      "not_found": "Home Assistant can't see that iGrill. Check it is on, in range, and not connected to the Weber app.",
+      "cannot_connect": "The iGrill was found but did not accept the connection. Close the Weber app and try again.",
+      "not_igrill": "That device doesn't look like an iGrill."
+    },
+    "abort": {
+      "already_configured": "This iGrill is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Seconds between readings"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "probe": {
+        "name": "Probe {probe}"
+      }
+    },
+    "number": {
+      "target": {
+        "name": "Probe {probe} target"
+      }
+    }
+  }
+}

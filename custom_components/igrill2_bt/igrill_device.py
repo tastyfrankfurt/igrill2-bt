@@ -1,0 +1,297 @@
+"""Bluetooth client for Weber iGrill thermometers.
+
+No Home Assistant imports here, so the same code runs in tools/igrill_probe.py.
+
+Protocol notes (see PROTOCOL.md for the details and sources):
+
+* After connecting, the app must pass a challenge/response "login" or the
+  iGrill hides its temperatures. Writing 16 zero bytes as the app challenge
+  means the device's encrypted reply can simply be written straight back, so
+  no key is needed.
+* Each model puts the same probe characteristics under its own service UUID,
+  which is how the model is told apart.
+* Temperatures are unsigned 16-bit little-endian whole degrees, in the unit
+  the iGrill is set to (Celsius or Fahrenheit). 63536 means "no probe".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import struct
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from bleak import BleakClient
+from bleak.backends.characteristic import BleakGATTCharacteristic
+from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
+from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+
+_LOGGER = logging.getLogger(__name__)
+
+AUTH_SERVICE = "64ac0000-4a4b-4b58-9f37-94d3c52ffdf7"
+FIRMWARE_VERSION = "64ac0001-4a4b-4b58-9f37-94d3c52ffdf7"
+APP_CHALLENGE = "64ac0002-4a4b-4b58-9f37-94d3c52ffdf7"
+DEVICE_CHALLENGE = "64ac0003-4a4b-4b58-9f37-94d3c52ffdf7"
+DEVICE_RESPONSE = "64ac0004-4a4b-4b58-9f37-94d3c52ffdf7"
+
+BATTERY_SERVICE = "0000180f-0000-1000-8000-00805f9b34fb"
+BATTERY_LEVEL = "00002a19-0000-1000-8000-00805f9b34fb"
+
+TEMPERATURE_UNIT = "06ef0001-2e06-4b79-9e33-fce2c42805ec"
+PROBE_TEMPERATURE = [
+    "06ef0002-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0004-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0006-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0008-2e06-4b79-9e33-fce2c42805ec",
+]
+# Target ("threshold") for each probe: the iGrill beeps when it is reached.
+PROBE_TARGET = [
+    "06ef0003-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0005-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0007-2e06-4b79-9e33-fce2c42805ec",
+    "06ef0009-2e06-4b79-9e33-fce2c42805ec",
+]
+
+# Temperature service UUID -> (model name, number of probes)
+MODELS: dict[str, tuple[str, int]] = {
+    "a5c50000-f186-4bd6-97f2-7ebacba0d708": ("iGrill 2", 4),
+    "ada7590f-2e6d-469e-8f7b-1822b386a5e9": ("iGrill 2 (v202)", 4),
+    "6e910000-58dc-41c7-943f-518b278cea88": ("iGrill 3", 4),
+    "63c70000-4a82-4261-95ff-92cf32477861": ("iGrill mini", 1),
+    "9d610c43-ae1d-41a9-9b09-3c7ecd5c6035": ("iGrill mini 2", 1),
+    "19450000-9b05-40bb-80d8-7c85840aec34": ("iDevices Kitchen", 2),
+    "7e920000-68dc-41c7-943f-518b278cea87": ("Pulse 1000", 2),
+    "7e920000-68dc-41c7-943f-518b278cea88": ("Pulse 2000", 4),
+}
+
+NO_PROBE = 63536
+
+
+class IGrillError(Exception):
+    """Talking to the iGrill failed."""
+
+    def __init__(self, step: str, message: str) -> None:
+        super().__init__(message)
+        self.step = step
+
+
+@dataclass
+class IGrillData:
+    """One reading from the iGrill."""
+
+    model: str
+    firmware: str | None
+    celsius: bool
+    battery: int | None
+    probes: list[int | None] = field(default_factory=list)
+    targets: list[int | None] = field(default_factory=list)
+
+
+def decode_temperature(raw: bytes | bytearray) -> int | None:
+    """Decode a probe reading; None when no probe is plugged in."""
+    if len(raw) < 2:
+        return None
+    value = struct.unpack_from("<H", raw)[0]
+    return None if value == NO_PROBE else value
+
+
+def decode_target(raw: bytes | bytearray) -> int | None:
+    """Decode a target: two LE uint16s (low alarm, high alarm); the high one is the target."""
+    if len(raw) < 4:
+        return None
+    value = struct.unpack_from("<H", raw, 2)[0]
+    return None if value == NO_PROBE else value
+
+
+def encode_target(value: int | None) -> bytes:
+    """Encode a target the way the Weber app does: low alarm off, high alarm = target."""
+    high = NO_PROBE if value is None else int(value)
+    if not 0 <= high <= 0xFFFF:
+        raise ValueError(f"Target {value} out of range")
+    return struct.pack("<HH", NO_PROBE, high)
+
+
+def detect_model(service_uuids: set[str]) -> tuple[str, str, int] | None:
+    """Return (temperature service UUID, model name, probe count) for the device's services."""
+    for uuid, (name, probes) in MODELS.items():
+        if uuid in service_uuids:
+            return uuid, name, probes
+    return None
+
+
+class IGrillDevice:
+    """A connection to one iGrill."""
+
+    def __init__(
+        self,
+        ble_device: BLEDevice,
+        disconnected_callback: Callable[[], None] | None = None,
+    ) -> None:
+        self.ble_device = ble_device
+        self._client: BleakClient | None = None
+        self._disconnected_callback = disconnected_callback
+        self._lock = asyncio.Lock()
+        self.model: str | None = None
+        self.num_probes = 0
+        self.firmware: str | None = None
+        self.celsius = True
+        self._probe_chars: list[BleakGATTCharacteristic] = []
+        self._target_chars: list[BleakGATTCharacteristic | None] = []
+        self._unit_char: BleakGATTCharacteristic | None = None
+        self._battery_char: BleakGATTCharacteristic | None = None
+
+    @property
+    def address(self) -> str:
+        return self.ble_device.address
+
+    @property
+    def is_connected(self) -> bool:
+        return self._client is not None and self._client.is_connected
+
+    def _on_disconnect(self, _client: BleakClient) -> None:
+        _LOGGER.debug("iGrill %s disconnected", self.address)
+        if self._disconnected_callback:
+            self._disconnected_callback()
+
+    async def connect(self, client: BleakClient | None = None) -> None:
+        """Connect, find the characteristics and log in. Raises IGrillError."""
+        async with self._lock:
+            if self.is_connected:
+                return
+            if client is None:
+                try:
+                    client = await establish_connection(
+                        BleakClientWithServiceCache,
+                        self.ble_device,
+                        self.ble_device.name or self.address,
+                        disconnected_callback=self._on_disconnect,
+                    )
+                except (BleakError, TimeoutError) as err:
+                    raise IGrillError("connect", f"Could not connect: {err}") from err
+            self._client = client
+            try:
+                self._find_characteristics()
+                await self._authenticate()
+                try:
+                    await self._read_unit()
+                except BleakError:
+                    # Some BlueZ setups need a bond before the iGrill answers.
+                    _LOGGER.debug("Read refused after login; pairing and retrying")
+                    await client.pair()
+                    await self._authenticate()
+                    await self._read_unit()
+                self.firmware = await self._read_firmware()
+            except IGrillError:
+                await self._drop()
+                raise
+            except (BleakError, TimeoutError) as err:
+                await self._drop()
+                raise IGrillError("authenticate", f"Login to the iGrill failed: {err}") from err
+
+    def _find_characteristics(self) -> None:
+        assert self._client is not None
+        services = self._client.services
+        found = detect_model({s.uuid.lower() for s in services})
+        if found is None:
+            raise IGrillError("model", "This device has no known iGrill temperature service")
+        service_uuid, self.model, self.num_probes = found
+        service = services.get_service(service_uuid)
+        assert service is not None
+        probes = []
+        targets: list[BleakGATTCharacteristic | None] = []
+        for i in range(self.num_probes):
+            char = service.get_characteristic(PROBE_TEMPERATURE[i])
+            if char is None:
+                raise IGrillError("model", f"Probe {i + 1} characteristic missing")
+            probes.append(char)
+            targets.append(service.get_characteristic(PROBE_TARGET[i]))
+        self._probe_chars = probes
+        self._target_chars = targets
+        self._unit_char = service.get_characteristic(TEMPERATURE_UNIT)
+        battery = services.get_service(BATTERY_SERVICE)
+        self._battery_char = battery.get_characteristic(BATTERY_LEVEL) if battery else None
+
+    async def _authenticate(self) -> None:
+        assert self._client is not None
+        await self._client.write_gatt_char(APP_CHALLENGE, bytes(16), response=True)
+        challenge = await self._client.read_gatt_char(DEVICE_CHALLENGE)
+        await self._client.write_gatt_char(DEVICE_RESPONSE, bytes(challenge), response=True)
+        _LOGGER.debug("Logged in to iGrill %s", self.address)
+
+    async def _read_unit(self) -> None:
+        assert self._client is not None
+        if self._unit_char is None:
+            return
+        raw = await self._client.read_gatt_char(self._unit_char)
+        self.celsius = bool(raw and raw[0] != 0)
+
+    async def _read_firmware(self) -> str | None:
+        assert self._client is not None
+        try:
+            raw = await self._client.read_gatt_char(FIRMWARE_VERSION)
+        except BleakError:
+            return None
+        text = bytes(raw).split(b"\0", 1)[0].decode("ascii", "ignore").strip()
+        return text or None
+
+    async def read(self) -> IGrillData:
+        """Read battery, probe temperatures and targets."""
+        async with self._lock:
+            client = self._require_client()
+            try:
+                await self._read_unit()
+                battery = None
+                if self._battery_char is not None:
+                    raw = await client.read_gatt_char(self._battery_char)
+                    battery = raw[0] if raw else None
+                probes = [
+                    decode_temperature(await client.read_gatt_char(c)) for c in self._probe_chars
+                ]
+                targets = [
+                    decode_target(await client.read_gatt_char(c)) if c is not None else None
+                    for c in self._target_chars
+                ]
+            except (BleakError, TimeoutError) as err:
+                raise IGrillError("read", f"Reading the iGrill failed: {err}") from err
+        assert self.model is not None
+        return IGrillData(
+            model=self.model,
+            firmware=self.firmware,
+            celsius=self.celsius,
+            battery=battery,
+            probes=probes,
+            targets=targets,
+        )
+
+    async def set_target(self, probe: int, value: int | None) -> None:
+        """Set (or clear, with None) the target temperature of probe 1..n."""
+        if not 1 <= probe <= self.num_probes:
+            raise ValueError(f"No probe {probe}")
+        async with self._lock:
+            client = self._require_client()
+            char = self._target_chars[probe - 1]
+            if char is None:
+                raise IGrillError("write", f"Probe {probe} has no target setting")
+            try:
+                await client.write_gatt_char(char, encode_target(value), response=True)
+            except (BleakError, TimeoutError) as err:
+                raise IGrillError("write", f"Setting the target failed: {err}") from err
+
+    def _require_client(self) -> BleakClient:
+        if self._client is None or not self._client.is_connected:
+            raise IGrillError("read", "Not connected")
+        return self._client
+
+    async def _drop(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.disconnect()
+            except (BleakError, TimeoutError):
+                pass
+
+    async def disconnect(self) -> None:
+        async with self._lock:
+            await self._drop()

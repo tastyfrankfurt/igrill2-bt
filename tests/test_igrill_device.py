@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -116,20 +117,6 @@ async def test_fahrenheit() -> None:
     assert (await device.read()).celsius is False
 
 
-async def test_pairs_when_read_refused_after_login() -> None:
-    values = _values(**{ig.TEMPERATURE_UNIT: BleakError("Insufficient authentication")})
-    client = FakeClient(values)
-
-    async def pair() -> None:
-        values[ig.TEMPERATURE_UNIT] = b"\x01"
-
-    client.pair = AsyncMock(side_effect=pair)
-    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
-    await device.connect(client)
-    client.pair.assert_awaited_once()
-    assert [w[0] for w in client.writes].count(ig.APP_CHALLENGE) == 2
-
-
 async def test_unknown_device_is_rejected() -> None:
     client = FakeClient(_values(), service_uuid="0000abcd-0000-1000-8000-00805f9b34fb")
     device = ig.IGrillDevice(MagicMock(address="AA:BB"))
@@ -149,34 +136,50 @@ async def test_set_target() -> None:
         await device.set_target(5, 63)
 
 
-async def test_pairs_when_challenge_write_refused() -> None:
+async def test_pairs_before_login() -> None:
     client = FakeClient(_values())
+    order: list[str] = []
     real_write = client.write_gatt_char
-    paired = False
 
     async def write(char, data, response=False) -> None:
-        if char == ig.APP_CHALLENGE and not paired:
-            raise BleakError("Insufficient authentication")
+        order.append(f"write {char}")
         await real_write(char, data, response)
 
-    async def pair() -> None:
-        nonlocal paired
-        paired = True
-
     client.write_gatt_char = write
-    client.pair = AsyncMock(side_effect=pair)
+    client.pair = AsyncMock(side_effect=lambda: order.append("pair"))
     device = ig.IGrillDevice(MagicMock(address="AA:BB"))
     await device.connect(client)
-    client.pair.assert_awaited_once()
+    assert order[:2] == ["pair", f"write {ig.APP_CHALLENGE}"]
+
+
+async def test_pair_failure_still_tries_login() -> None:
+    client = FakeClient(_values())
+    client.pair = AsyncMock(side_effect=BleakError("Authentication Failed"))
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    assert device.is_connected
+    assert client.writes[0] == (ig.APP_CHALLENGE, bytes(16))
+
+
+async def test_pair_not_supported_still_tries_login() -> None:
+    client = FakeClient(_values())
+    client.pair = AsyncMock(side_effect=NotImplementedError)
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
     assert device.is_connected
 
 
-async def test_pair_failure_is_reported() -> None:
-    client = FakeClient(_values(**{ig.DEVICE_CHALLENGE: BleakError("Not permitted")}))
-    client.pair = AsyncMock(side_effect=BleakError("Authentication Failed"))
+async def test_hanging_login_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ig, "STEP_TIMEOUT", 0.05)
+    client = FakeClient(_values())
+
+    async def hang(char, data, response=False) -> None:
+        await asyncio.sleep(10)
+
+    client.write_gatt_char = hang
     device = ig.IGrillDevice(MagicMock(address="AA:BB"))
     with pytest.raises(ig.IGrillError) as err:
         await device.connect(client)
-    assert err.value.step == "pair"
-    assert "Not permitted" in str(err.value) and "Authentication Failed" in str(err.value)
+    assert err.value.step == "authenticate"
+    assert "timed out" in str(err.value)
     client.disconnect.assert_awaited()

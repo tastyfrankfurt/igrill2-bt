@@ -1,0 +1,66 @@
+# Weber iGrill Bluetooth for Home Assistant
+
+Reads the probe temperatures and battery of a Weber iGrill 2 (and other iGrill
+models) straight over Bluetooth, and lets you set each probe's target so the
+iGrill beeps when your food is done. No cloud and no extra hardware: it uses
+Home Assistant's own Bluetooth, including ESPHome Bluetooth proxies.
+
+## What you get
+
+For each iGrill:
+
+- **Probe 1-4** temperature sensors. A probe shows as unavailable while it is unplugged.
+- **Probe 1-4 target** numbers. Setting one stores the target on the iGrill itself.
+- **Battery** level.
+
+Temperatures are in whatever unit the iGrill is set to (change it in the Weber
+app). Home Assistant converts them to your display unit as usual.
+
+## Install
+
+### HACS
+
+1. HACS → three dots → **Custom repositories** → add
+   `https://github.com/tastyfrankfurt/igrill2-bt` as an **Integration**.
+2. Install **Weber iGrill Bluetooth** and restart Home Assistant.
+
+### Manual
+
+Copy `custom_components/igrill2_bt` into your Home Assistant
+`custom_components` folder and restart.
+
+## Set up
+
+1. Turn the iGrill on and **close the Weber app on your phone**. The iGrill
+   only talks to one device at a time and stops advertising while connected.
+2. Home Assistant should discover it under Settings → Devices & services. If
+   not, add **Weber iGrill Bluetooth** by hand and pick it from the list.
+
+Under **Configure** you can change how often it is read (default every 5 seconds).
+
+## Troubleshooting
+
+- **Not found:** check the iGrill is on and in range of your Home Assistant
+  host or a Bluetooth proxy, and that the Weber app isn't connected.
+- **Connects but no readings:** some BlueZ setups need a bond. The integration
+  tries pairing on its own; if that fails, run `bluetoothctl pair <address>`
+  once on the Home Assistant host.
+- **Check the iGrill outside Home Assistant:** `tools/igrill_probe.py` connects,
+  logs in and prints every probe. See [PROTOCOL.md](PROTOCOL.md) for doing the
+  same by hand with `bluetoothctl`.
+
+Debug logging:
+
+```yaml
+logger:
+  logs:
+    custom_components.igrill2_bt: debug
+```
+
+## Credits
+
+The protocol comes from community work in
+[bendikwa/igrill](https://github.com/bendikwa/igrill),
+[kins-dev/igrill-smoker](https://github.com/kins-dev/igrill-smoker) and
+[bendikwa/esphome-igrill](https://github.com/bendikwa/esphome-igrill).
+See [PROTOCOL.md](PROTOCOL.md).

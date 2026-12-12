@@ -147,3 +147,36 @@ async def test_set_target() -> None:
     assert client.writes[-1] == (ig.PROBE_TARGET[1], bytes([0x30, 0xF8, 0x3F, 0x00]))
     with pytest.raises(ValueError):
         await device.set_target(5, 63)
+
+
+async def test_pairs_when_challenge_write_refused() -> None:
+    client = FakeClient(_values())
+    real_write = client.write_gatt_char
+    paired = False
+
+    async def write(char, data, response=False) -> None:
+        if char == ig.APP_CHALLENGE and not paired:
+            raise BleakError("Insufficient authentication")
+        await real_write(char, data, response)
+
+    async def pair() -> None:
+        nonlocal paired
+        paired = True
+
+    client.write_gatt_char = write
+    client.pair = AsyncMock(side_effect=pair)
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    client.pair.assert_awaited_once()
+    assert device.is_connected
+
+
+async def test_pair_failure_is_reported() -> None:
+    client = FakeClient(_values(**{ig.DEVICE_CHALLENGE: BleakError("Not permitted")}))
+    client.pair = AsyncMock(side_effect=BleakError("Authentication Failed"))
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    with pytest.raises(ig.IGrillError) as err:
+        await device.connect(client)
+    assert err.value.step == "pair"
+    assert "Not permitted" in str(err.value) and "Authentication Failed" in str(err.value)
+    client.disconnect.assert_awaited()

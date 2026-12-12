@@ -65,6 +65,7 @@ async def test_user_cannot_connect(hass: HomeAssistant) -> None:
         )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
+    assert result["description_placeholders"]["error"] == "nope"
 
 
 async def test_user_not_in_range(hass: HomeAssistant) -> None:

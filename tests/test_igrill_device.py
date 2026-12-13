@@ -46,6 +46,7 @@ class FakeClient:
         self.is_connected = True
         self.disconnect = AsyncMock()
         self.pair = AsyncMock()
+        self.unpair = AsyncMock()
         chars = {
             u: _char(u) for u in [*ig.PROBE_TEMPERATURE, *ig.PROBE_TARGET, ig.TEMPERATURE_UNIT]
         }
@@ -184,3 +185,50 @@ async def test_hanging_login_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "write app challenge" in str(err.value)
     assert "timed out" in str(err.value)
     client.disconnect.assert_awaited()
+
+
+async def test_stalled_login_removes_bond_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ig, "STEP_TIMEOUT", 0.05)
+    monkeypatch.setattr(ig, "REBOND_DELAY", 0)
+    stuck = FakeClient(_values())
+
+    async def hang(char, data, response=None) -> None:
+        await asyncio.sleep(10)
+
+    stuck.write_gatt_char = hang
+    stuck.unpair = AsyncMock()
+    fresh = FakeClient(_values())
+    connect = AsyncMock(side_effect=[stuck, fresh])
+    monkeypatch.setattr(ig, "establish_connection", connect)
+
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect()
+
+    stuck.unpair.assert_awaited_once()
+    stuck.disconnect.assert_awaited()
+    fresh.pair.assert_awaited_once()
+    assert connect.await_count == 2
+    assert device.is_connected
+
+
+async def test_rebond_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ig, "STEP_TIMEOUT", 0.05)
+    monkeypatch.setattr(ig, "REBOND_DELAY", 0)
+
+    def stuck_client() -> FakeClient:
+        client = FakeClient(_values())
+
+        async def hang(char, data, response=None) -> None:
+            await asyncio.sleep(10)
+
+        client.write_gatt_char = hang
+        client.unpair = AsyncMock()
+        return client
+
+    connect = AsyncMock(side_effect=[stuck_client(), stuck_client()])
+    monkeypatch.setattr(ig, "establish_connection", connect)
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    with pytest.raises(ig.IGrillError) as err:
+        await device.connect()
+    assert err.value.stalled
+    assert connect.await_count == 2

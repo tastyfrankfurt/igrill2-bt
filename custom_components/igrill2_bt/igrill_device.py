@@ -74,6 +74,9 @@ NO_PROBE = 63536
 # Seconds before a pairing attempt, or one round of GATT reads/writes, is given up.
 PAIR_TIMEOUT = 20
 STEP_TIMEOUT = 10
+# Pause after pairing before the login, and before reconnecting with a fresh bond.
+SETTLE_DELAY = 0.5
+REBOND_DELAY = 3
 
 
 def _describe(err: BaseException) -> str:
@@ -83,9 +86,12 @@ def _describe(err: BaseException) -> str:
 class IGrillError(Exception):
     """Talking to the iGrill failed."""
 
-    def __init__(self, step: str, message: str) -> None:
+    def __init__(self, step: str, message: str, *, stalled: bool = False) -> None:
         super().__init__(message)
         self.step = step
+        # True when the iGrill never answered the first login write, which is
+        # what a Bluetooth bond the iGrill no longer recognises looks like.
+        self.stalled = stalled
 
 
 @dataclass
@@ -167,27 +173,59 @@ class IGrillDevice:
             self._disconnected_callback()
 
     async def connect(self, client: BleakClient | None = None) -> None:
-        """Connect, find the characteristics and log in. Raises IGrillError."""
+        """Connect, find the characteristics and log in. Raises IGrillError.
+
+        If the iGrill ignores the login, the bond BlueZ holds is probably one
+        the iGrill has forgotten (for example after it paired with the Weber
+        app again). Then remove that bond and try once more with a fresh one.
+        """
         async with self._lock:
             if self.is_connected:
                 return
-            if client is None:
-                try:
-                    client = await establish_connection(
-                        BleakClientWithServiceCache,
-                        self.ble_device,
-                        self.ble_device.name or self.address,
-                        disconnected_callback=self._on_disconnect,
-                    )
-                except (BleakError, TimeoutError) as err:
-                    raise IGrillError("connect", f"Could not connect: {err}") from err
-            self._client = client
             try:
-                await self._login(client)
-                self.firmware = await self._read_firmware()
-            except IGrillError:
-                await self._drop()
-                raise
+                await self._connect_and_login(client)
+            except IGrillError as err:
+                if not err.stalled or client is not None:
+                    raise
+                _LOGGER.warning(
+                    "iGrill %s did not answer the login; removing its Bluetooth bond "
+                    "and pairing again",
+                    self.address,
+                )
+                await asyncio.sleep(REBOND_DELAY)
+                await self._connect_and_login(None)
+
+    async def _connect_and_login(self, client: BleakClient | None) -> None:
+        if client is None:
+            try:
+                client = await establish_connection(
+                    BleakClientWithServiceCache,
+                    self.ble_device,
+                    self.ble_device.name or self.address,
+                    disconnected_callback=self._on_disconnect,
+                )
+            except (BleakError, TimeoutError) as err:
+                raise IGrillError("connect", f"Could not connect: {_describe(err)}") from err
+        self._client = client
+        try:
+            await self._login(client)
+            self.firmware = await self._read_firmware()
+        except IGrillError as err:
+            if err.stalled:
+                await self._unpair(client)
+            await self._drop()
+            raise
+
+    async def _unpair(self, client: BleakClient) -> None:
+        try:
+            async with asyncio.timeout(PAIR_TIMEOUT):
+                await client.unpair()
+        except NotImplementedError:
+            pass
+        except (BleakError, TimeoutError) as err:
+            _LOGGER.debug("Removing the bond with %s failed: %s", self.address, _describe(err))
+        else:
+            _LOGGER.debug("Removed the Bluetooth bond with iGrill %s", self.address)
 
     async def _login(self, client: BleakClient) -> None:
         """Pair, then do the challenge/response login.
@@ -209,6 +247,8 @@ class IGrillDevice:
 
     async def _pair(self, client: BleakClient) -> None:
         """Pair/encrypt the link. Best effort: a failure is logged, then login is tried anyway."""
+        loop_time = asyncio.get_running_loop().time
+        started = loop_time()
         try:
             async with asyncio.timeout(PAIR_TIMEOUT):
                 await client.pair()
@@ -217,7 +257,9 @@ class IGrillDevice:
         except (BleakError, TimeoutError) as err:
             _LOGGER.warning("Pairing with iGrill %s failed: %s", self.address, _describe(err))
         else:
-            _LOGGER.debug("Paired with iGrill %s", self.address)
+            _LOGGER.debug("Paired with iGrill %s in %.1fs", self.address, loop_time() - started)
+        # The ESP32 iGrill clients that work pause briefly between these steps.
+        await asyncio.sleep(SETTLE_DELAY)
 
     def _find_characteristics(self) -> None:
         assert self._client is not None
@@ -278,7 +320,9 @@ class IGrillDevice:
                 result = await op
         except (BleakError, TimeoutError) as err:
             raise IGrillError(
-                "authenticate", f"Login failed at '{name}': {_describe(err)}"
+                "authenticate",
+                f"Login failed at '{name}': {_describe(err)}",
+                stalled=isinstance(err, TimeoutError) and name == "write app challenge",
             ) from err
         _LOGGER.debug("iGrill %s login: %s done", self.address, name)
         return result

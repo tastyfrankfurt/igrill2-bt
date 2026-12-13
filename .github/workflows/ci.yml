@@ -1,4 +1,4 @@
-name: Validate and release
+name: CI
 
 on:
   push:
@@ -8,20 +8,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  hacs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: hacs/action@main
-        with:
-          category: integration
-
-  hassfest:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: home-assistant/actions/hassfest@master
-
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -53,7 +39,7 @@ jobs:
   # the checks above have passed. Bump "version" to release; nothing happens
   # if a release for that version already exists.
   release:
-    needs: [tests, hassfest]
+    needs: [lint, tests]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

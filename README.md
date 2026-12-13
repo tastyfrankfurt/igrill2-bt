@@ -38,6 +38,48 @@ Copy `custom_components/igrill2_bt` into your Home Assistant
 
 Under **Configure** you can change how often it is read (default every 5 seconds).
 
+## Dashboard card
+
+The integration comes with an **iGrill** dashboard card. It shows each probe's
+temperature, target and progress, plus the battery. Tap a probe to open a graph
+of its last hour (from Home Assistant's history), with the target as a dashed
+line; tap it again to close it.
+
+There is nothing extra to install: the integration loads the card for you.
+After installing or updating, restart Home Assistant and refresh the browser
+(on the phone app, pull down to refresh or clear the frontend cache).
+
+To add it: edit a dashboard → **Add card** → search for **iGrill**. Or in YAML:
+
+```yaml
+type: custom:igrill-card
+```
+
+Options, all optional:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `device` | first iGrill | Device id of the iGrill, if you have more than one (the visual editor has a picker). |
+| `title` | device name | Heading of the card. |
+| `hours` | `1` | Hours of history in the graph. |
+| `show_unplugged` | `true` | Show tiles for unplugged probes. |
+| `probes` | found automatically | List of probes to show instead, each with `entity`, and optionally `target` and `name`. |
+| `battery` | found automatically | Battery sensor to show. |
+
+For example, to name the probes:
+
+```yaml
+type: custom:igrill-card
+title: Smoker
+probes:
+  - entity: sensor.igrill_v2_probe_1
+    target: number.igrill_v2_probe_1_target
+    name: Brisket
+  - entity: sensor.igrill_v2_probe_2
+    target: number.igrill_v2_probe_2_target
+    name: Pit
+```
+
 ## Troubleshooting
 
 - **Not found:** check the iGrill is on and in range of your Home Assistant

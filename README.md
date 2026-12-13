@@ -3,9 +3,10 @@
 [![CI](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/ci.yml/badge.svg)](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/ci.yml)
 [![HACS](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/hacs.yml/badge.svg)](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/hacs.yml)
 [![Hassfest](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/hassfest.yml/badge.svg)](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/hassfest.yml)
-[![Release](https://img.shields.io/github/v/release/tastyfrankfurt/igrill2-bt)](https://github.com/tastyfrankfurt/igrill2-bt/releases)
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Security](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/security.yaml/badge.svg)](https://github.com/tastyfrankfurt/igrill2-bt/actions/workflows/security.yaml)
+[![Release](https://img.shields.io/github/v/release/tastyfrankfurt/igrill2-bt?sort=semver)](https://github.com/tastyfrankfurt/igrill2-bt/releases)
+[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories/)
+[![License: MIT](https://img.shields.io/github/license/tastyfrankfurt/igrill2-bt)](LICENSE)
 
 Reads the probe temperatures and battery of a Weber iGrill 2 (and other iGrill
 models) straight over Bluetooth, and lets you set each probe's target so the

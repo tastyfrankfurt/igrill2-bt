@@ -36,7 +36,11 @@ async def test_setup_creates_entities(hass: HomeAssistant) -> None:
         model="iGrill 2",
     )
     with (
-        patch(f"{COORD}.bluetooth.async_ble_device_from_address", return_value=MagicMock()),
+        patch(
+            f"{COORD}.bluetooth.async_last_service_info",
+            return_value=MagicMock(time=1.0, device=MagicMock()),
+        ),
+        patch(f"{COORD}.bluetooth.async_register_callback", return_value=lambda: None),
         patch(f"{COORD}.IGrillDevice", return_value=device),
         patch(f"{COORD}.close_stale_connections_by_address", AsyncMock()),
     ):

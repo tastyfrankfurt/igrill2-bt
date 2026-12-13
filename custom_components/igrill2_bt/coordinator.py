@@ -6,10 +6,17 @@ import logging
 from datetime import timedelta
 
 from bleak_retry_connector import close_stale_connections_by_address
+from bluetooth_data_tools import monotonic_time_coarse
 from homeassistant.components import bluetooth
+from homeassistant.components.bluetooth import (
+    BluetoothCallbackMatcher,
+    BluetoothChange,
+    BluetoothScanningMode,
+    BluetoothServiceInfoBleak,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
@@ -25,6 +32,9 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
         self.entry = entry
         self.address: str = entry.data[CONF_ADDRESS]
         self.device: IGrillDevice | None = None
+        # When the link last dropped. The iGrill doesn't advertise while it is
+        # connected, so an advert newer than this means it is back and worth a try.
+        self._disconnected_at: float | None = None
         interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         super().__init__(
             hass,
@@ -35,7 +45,25 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
         )
 
     @callback
+    def async_start(self) -> CALLBACK_TYPE:
+        """Reconnect as soon as the iGrill advertises again. Returns the unsubscribe."""
+        return bluetooth.async_register_callback(
+            self.hass,
+            self._on_advertisement,
+            BluetoothCallbackMatcher(address=self.address, connectable=True),
+            BluetoothScanningMode.ACTIVE,
+        )
+
+    @callback
+    def _on_advertisement(self, _info: BluetoothServiceInfoBleak, _change: BluetoothChange) -> None:
+        if self._disconnected_at is not None and (
+            self.device is None or not self.device.is_connected
+        ):
+            self.async_request_refresh_soon()
+
+    @callback
     def _on_disconnect(self) -> None:
+        self._disconnected_at = monotonic_time_coarse()
         # Show the entities as unavailable straight away rather than at the next poll.
         self.hass.loop.call_soon_threadsafe(self.async_request_refresh_soon)
 
@@ -54,14 +82,18 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
             raise UpdateFailed(str(err)) from err
 
     async def _connect(self) -> None:
-        ble_device = bluetooth.async_ble_device_from_address(
-            self.hass, self.address, connectable=True
-        )
-        if ble_device is None:
+        info = bluetooth.async_last_service_info(self.hass, self.address, connectable=True)
+        if info is None or (
+            self._disconnected_at is not None and info.time <= self._disconnected_at
+        ):
+            # Not seen since it dropped: it is off (e.g. all probes unplugged),
+            # out of range, or connected to the Weber app. Don't burn a minute of
+            # connect attempts; the advertisement callback retries once it's back.
             raise UpdateFailed(
-                f"iGrill {self.address} is not in range or is switched off. It also stops "
-                "advertising while the Weber app on your phone is connected to it."
+                f"iGrill {self.address} is switched off, out of range, or connected to "
+                "the Weber app. Waiting for it to show up again."
             )
+        ble_device = info.device
         if self.device is None:
             self.device = IGrillDevice(ble_device, self._on_disconnect)
         else:
@@ -70,6 +102,7 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
             await self.device.connect()
         except IGrillError as err:
             raise UpdateFailed(str(err)) from err
+        self._disconnected_at = None
         _LOGGER.info("Connected to %s %s", self.device.model, self.address)
 
     async def async_set_target(self, probe: int, value: int | None) -> None:

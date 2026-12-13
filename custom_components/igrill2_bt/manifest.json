@@ -1,6 +1,10 @@
 {
   "domain": "igrill2_bt",
   "name": "Weber iGrill Bluetooth",
+  "after_dependencies": [
+    "frontend",
+    "http"
+  ],
   "bluetooth": [
     {
       "local_name": "iGrill*",
@@ -23,5 +27,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/tastyfrankfurt/igrill2-bt/issues",
   "requirements": [],
-  "version": "0.1.5"
+  "version": "0.2.0"
 }

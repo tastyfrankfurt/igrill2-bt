@@ -5,12 +5,24 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
+from .const import DOMAIN
 from .coordinator import IGrillCoordinator
+from .frontend import async_register_card
 
 PLATFORMS: list[Platform] = [Platform.NUMBER, Platform.SENSOR]
 
 type IGrillConfigEntry = ConfigEntry[IGrillCoordinator]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Serve the iGrill dashboard card and load it on every dashboard."""
+    await async_register_card(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: IGrillConfigEntry) -> bool:

@@ -7,14 +7,23 @@ on:
     - cron: "0 0 * * 1"
   workflow_dispatch:
 
+# Read-only by default; the release job asks for contents: write itself.
+permissions:
+  contents: read
+
 jobs:
+  # HACS validation lives in hacs.yml. Hassfest lives in hassfest.yml and is
+  # called here as well, because the release job below must wait for it.
+  hassfest:
+    uses: ./.github/workflows/hassfest.yml
+
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - run: pip install ruff
       - run: ruff check custom_components tests tools
       - run: ruff format --check custom_components tests tools
@@ -22,10 +31,10 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
       - name: Install test requirements
         run: |
           pip install -r requirements_test.txt
@@ -39,13 +48,13 @@ jobs:
   # the checks above have passed. Bump "version" to release; nothing happens
   # if a release for that version already exists.
   release:
-    needs: [lint, tests]
+    needs: [lint, tests, hassfest]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Read version
         id: version
         run: |

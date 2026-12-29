@@ -45,6 +45,54 @@
     "number": {
       "target": {
         "name": "Probe {probe} target"
+      },
+      "low": {
+        "name": "Probe {probe} lower limit"
+      }
+    },
+    "button": {
+      "clear_target": {
+        "name": "Probe {probe} clear target"
+      },
+      "acknowledge": {
+        "name": "Acknowledge alarm"
+      }
+    },
+    "switch": {
+      "connection": {
+        "name": "Bluetooth connection"
+      }
+    },
+    "binary_sensor": {
+      "alarm": {
+        "name": "Probe {probe} alarm"
+      }
+    },
+    "select": {
+      "color": {
+        "name": "Probe {probe} color",
+        "state": {
+          "red": "Red",
+          "blue": "Blue",
+          "green": "Green",
+          "yellow": "Yellow"
+        }
+      }
+    }
+  },
+  "services": {
+    "set_limits": {
+      "name": "Set limits",
+      "description": "Sets a probe's target, or a temperature range, in one step.",
+      "fields": {
+        "upper": {
+          "name": "Upper limit",
+          "description": "The target, or the upper limit of a range, in the unit shown in Home Assistant."
+        },
+        "lower": {
+          "name": "Lower limit",
+          "description": "The lower limit of a range. Leave out, or enter 0, for a fixed target."
+        }
       }
     }
   }

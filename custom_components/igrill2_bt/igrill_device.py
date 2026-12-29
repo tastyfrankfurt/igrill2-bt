@@ -80,6 +80,8 @@ PAIR_TIMEOUT = 20
 STEP_TIMEOUT = 10
 # Pause after pairing before the login, and before reconnecting with a fresh bond.
 SETTLE_DELAY = 0.5
+# How long the acknowledge flag stays set before it is cleared again.
+ACK_DELAY = 1.0
 REBOND_DELAY = 3
 
 
@@ -108,14 +110,21 @@ class IGrillData:
     battery: int | None
     probes: list[int | None] = field(default_factory=list)
     targets: list[int | None] = field(default_factory=list)
+    # Lower limit of a temperature range; None for a fixed target.
+    lows: list[int | None] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.lows += [None] * (len(self.targets) - len(self.lows))
 
 
 def decode_temperature(raw: bytes | bytearray) -> int | None:
     """Decode a probe reading; None when no probe is plugged in."""
     if len(raw) < 2:
         return None
-    value = struct.unpack_from("<H", raw)[0]
-    return None if value == NO_PROBE else value
+    # Signed, as in the Weber app: it sends -2000 (63536 unsigned) for "no probe"
+    # and treats anything below -500 that way.
+    value = struct.unpack_from("<h", raw)[0]
+    return None if value < -500 else value
 
 
 class ProbeUnitConflict(IGrillError):
@@ -136,20 +145,31 @@ def probe_unit(model: str, readings: list[bytearray]) -> bool | None:
     return next(iter(units), None)
 
 
-def decode_target(raw: bytes | bytearray) -> int | None:
-    """Decode a target: two LE uint16s (low alarm, high alarm); the high one is the target."""
+def decode_limits(raw: bytes | bytearray) -> tuple[int | None, int | None]:
+    """Decode (lower limit, target) from two LE uint16s.
+
+    A fixed target is stored as (off, target). The Weber app stores a range as
+    (lower, upper + 1): 50-100 is 32 00 65 00.
+    """
     if len(raw) < 4:
-        return None
-    value = struct.unpack_from("<H", raw, 2)[0]
-    return None if value == NO_PROBE else value
+        return None, None
+    low, high = struct.unpack_from("<HH", raw)
+    if high == NO_PROBE:
+        return (None if low == NO_PROBE else low), None
+    if low == NO_PROBE:
+        return None, high
+    return low, high - 1
 
 
-def encode_target(value: int | None) -> bytes:
-    """Encode a target the way the Weber app does: low alarm off, high alarm = target."""
-    high = NO_PROBE if value is None else int(value)
-    if not 0 <= high <= 0xFFFF:
-        raise ValueError(f"Target {value} out of range")
-    return struct.pack("<HH", NO_PROBE, high)
+def encode_limits(low: int | None, target: int | None) -> bytes:
+    """Encode a fixed target (low is None) or a range, the way the Weber app does."""
+    if low is not None and target is not None and low >= target:
+        raise ValueError(f"Lower limit {low} must be below the upper limit {target}")
+    high = NO_PROBE if target is None else int(target) + (low is not None)
+    for value in (low, target):
+        if value is not None and not 0 <= value < NO_PROBE:
+            raise ValueError(f"Temperature {value} out of range")
+    return struct.pack("<HH", NO_PROBE if low is None else int(low), high)
 
 
 def detect_model(service_uuids: set[str]) -> tuple[str, str, int] | None:
@@ -383,10 +403,17 @@ class IGrillDevice:
                     else:
                         self.celsius = celsius
                     probes = [decode_temperature(raw) for raw in raw_probes]
-                    targets = [
-                        decode_target(await client.read_gatt_char(c)) if c is not None else None
-                        for c in self._target_chars
-                    ]
+                    targets = []
+                    lows = []
+                    for char in self._target_chars:
+                        if char is None:
+                            targets.append(None)
+                            lows.append(None)
+                            continue
+                        raw = await client.read_gatt_char(char)
+                        low, target = decode_limits(raw)
+                        lows.append(low)
+                        targets.append(target)
             except (BleakError, TimeoutError) as err:
                 raise IGrillError("read", f"Reading the iGrill failed: {_describe(err)}") from err
         return IGrillData(
@@ -396,10 +423,36 @@ class IGrillDevice:
             battery=battery,
             probes=probes,
             targets=targets,
+            lows=lows,
         )
 
     async def set_target(self, probe: int, value: int | None) -> None:
-        """Set (or clear, with None) the target temperature of probe 1..n."""
+        """Set the target (or upper limit) of probe 1..n. None clears both limits."""
+
+        def change(low: int | None, _target: int | None) -> tuple[int | None, int | None]:
+            return (None, None) if value is None else (low, value)
+
+        await self._change_limits(probe, change)
+
+    async def set_low(self, probe: int, value: int | None) -> None:
+        """Set the lower limit of a range; None goes back to a fixed target."""
+
+        def change(_low: int | None, target: int | None) -> tuple[int | None, int | None]:
+            if value is not None and target is None:
+                raise IGrillError("write", "Set the target (upper limit) first")
+            return value, target
+
+        await self._change_limits(probe, change)
+
+    async def set_limits(self, probe: int, low: int | None, target: int) -> None:
+        """Replace both limits in one write; low None makes it a fixed target."""
+        await self._change_limits(probe, lambda _low, _target: (low, target))
+
+    async def _change_limits(
+        self,
+        probe: int,
+        change: Callable[[int | None, int | None], tuple[int | None, int | None]],
+    ) -> None:
         if not 1 <= probe <= self.num_probes:
             raise ValueError(f"No probe {probe}")
         async with self._lock:
@@ -409,9 +462,43 @@ class IGrillDevice:
                 raise IGrillError("write", f"Probe {probe} has no target setting")
             try:
                 async with asyncio.timeout(STEP_TIMEOUT):
-                    await client.write_gatt_char(char, encode_target(value), response=True)
+                    current = decode_limits(await client.read_gatt_char(char))
+                    payload = encode_limits(*change(*current))
+                    await client.write_gatt_char(char, payload, response=True)
             except (BleakError, TimeoutError) as err:
                 raise IGrillError("write", f"Setting the target failed: {_describe(err)}") from err
+
+    async def acknowledge(self) -> None:
+        """Silence the iGrill's alarm the way the Weber app does.
+
+        Byte 2 of the configuration value (byte 0 is the unit) is the flag. It is
+        cleared again so that the next acknowledge is a change.
+
+        Writing byte 0 switches the unit, and the v202 can report the wrong one
+        there, so on that model the unit comes from the probe readings instead.
+        """
+        async with self._lock:
+            client = self._require_client()
+            if self._unit_char is None:
+                raise IGrillError("write", "This iGrill cannot acknowledge alarms")
+            try:
+                async with asyncio.timeout(STEP_TIMEOUT):
+                    config = bytearray(await client.read_gatt_char(self._unit_char))
+                    if len(config) < 3:
+                        raise IGrillError("write", "This iGrill cannot acknowledge alarms")
+                    if self.model == V202_MODEL:
+                        celsius = probe_unit(
+                            self.model, [await client.read_gatt_char(c) for c in self._probe_chars]
+                        )
+                        if celsius is not None:
+                            config[0] = int(celsius)
+                    for flag in (1, 0):
+                        config[2] = flag
+                        await client.write_gatt_char(self._unit_char, bytes(config), response=True)
+                        if flag:
+                            await asyncio.sleep(ACK_DELAY)
+            except (BleakError, TimeoutError) as err:
+                raise IGrillError("write", f"Acknowledging failed: {_describe(err)}") from err
 
     def _require_client(self) -> BleakClient:
         if self._client is None or not self._client.is_connected:

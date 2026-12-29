@@ -15,6 +15,10 @@ class IGrillEntity(CoordinatorEntity[IGrillCoordinator]):
 
     _attr_has_entity_name = True
 
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.enabled
+
     def __init__(self, coordinator: IGrillCoordinator, key: str) -> None:
         super().__init__(coordinator)
         entry = coordinator.entry

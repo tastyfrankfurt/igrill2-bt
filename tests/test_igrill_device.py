@@ -18,6 +18,7 @@ def test_decode_temperature() -> None:
     assert ig.decode_temperature(bytes([0x17, 0x00])) == 23
     assert ig.decode_temperature(bytes([0x2C, 0x01])) == 300
     assert ig.decode_temperature(bytes([0x30, 0xF8])) is None
+    assert ig.decode_temperature(bytes([0xFB, 0xFF])) == -5
     assert ig.decode_temperature(b"\x01") is None
 
 
@@ -44,12 +45,19 @@ def test_conflicting_connected_units() -> None:
         ig.probe_unit(ig.V202_MODEL, [bytearray.fromhex("150080"), bytearray.fromhex("470000")])
 
 
-def test_target_round_trip() -> None:
-    assert ig.encode_target(74) == bytes([0x30, 0xF8, 0x4A, 0x00])
-    assert ig.decode_target(ig.encode_target(74)) == 74
-    assert ig.decode_target(ig.encode_target(None)) is None
-    with pytest.raises(ValueError):
-        ig.encode_target(-1)
+def test_limits_match_the_app() -> None:
+    # Raw values captured from an iGrill 2 after setting them in the Weber app.
+    for raw, limits in (
+        ("32 00 65 00", (50, 100)),
+        ("0a 00 29 00", (10, 40)),
+        ("30 f8 28 00", (None, 40)),
+    ):
+        assert ig.decode_limits(bytes.fromhex(raw)) == limits
+        assert ig.encode_limits(*limits) == bytes.fromhex(raw)
+    assert ig.decode_limits(ig.encode_limits(None, None)) == (None, None)
+    for bad in ((None, -1), (50, 40)):
+        with pytest.raises(ValueError):
+            ig.encode_limits(*bad)
 
 
 def test_detect_model() -> None:
@@ -109,8 +117,8 @@ def _values(**overrides) -> dict[str, bytes]:
         ig.PROBE_TEMPERATURE[3]: bytes([0x30, 0xF8]),
     }
     for uuid in ig.PROBE_TARGET:
-        values[uuid] = ig.encode_target(None)
-    values[ig.PROBE_TARGET[0]] = ig.encode_target(74)
+        values[uuid] = ig.encode_limits(None, None)
+    values[ig.PROBE_TARGET[0]] = ig.encode_limits(None, 74)
     values.update(overrides)
     return values
 
@@ -310,3 +318,61 @@ async def test_rebond_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
         await device.connect()
     assert err.value.stalled
     assert connect.await_count == 2
+
+
+async def test_range_is_kept_when_changing_one_limit() -> None:
+    client = FakeClient(_values(**{ig.PROBE_TARGET[0]: ig.encode_limits(50, 100)}))
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    await device.set_target(1, 90)
+    assert client.writes[-1][1] == ig.encode_limits(50, 90)
+    await device.set_low(1, 60)
+    assert client.writes[-1][1] == ig.encode_limits(60, 100)
+    await device.set_low(1, None)
+    assert client.writes[-1][1] == ig.encode_limits(None, 100)
+    await device.set_target(1, None)
+    assert client.writes[-1][1] == ig.encode_limits(None, None)
+    with pytest.raises(ig.IGrillError):
+        await device.set_low(2, 20)
+
+
+async def test_acknowledge_sets_and_clears_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ig, "ACK_DELAY", 0)
+    client = FakeClient(_values(**{ig.TEMPERATURE_UNIT: bytes([1, 0, 0, 0])}))
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    await device.acknowledge()
+    assert client.writes[-2:] == [
+        (ig.TEMPERATURE_UNIT, bytes([1, 0, 1, 0])),
+        (ig.TEMPERATURE_UNIT, bytes([1, 0, 0, 0])),
+    ]
+
+
+@pytest.mark.parametrize(("flag", "unit"), [(0x80, 1), (0x00, 0)])
+async def test_acknowledge_keeps_the_displayed_unit_on_v202(
+    monkeypatch: pytest.MonkeyPatch, flag: int, unit: int
+) -> None:
+    monkeypatch.setattr(ig, "ACK_DELAY", 0)
+    values = _values(**{ig.TEMPERATURE_UNIT: bytes.fromhex("000a000002")})
+    for uuid in ig.PROBE_TEMPERATURE:
+        values[uuid] = bytes([0x15, 0x00, flag])
+    client = FakeClient(values, "ada7590f-2e6d-469e-8f7b-1822b386a5e9")
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    await device.acknowledge()
+    # Byte 0 switches the unit, and the v202 can report it wrongly there.
+    assert client.writes[-2:] == [
+        (ig.TEMPERATURE_UNIT, bytes([unit, 0x0A, 1, 0, 2])),
+        (ig.TEMPERATURE_UNIT, bytes([unit, 0x0A, 0, 0, 2])),
+    ]
+
+
+async def test_set_limits_replaces_both_in_one_write() -> None:
+    client = FakeClient(_values(**{ig.PROBE_TARGET[0]: ig.encode_limits(50, 60)}))
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    before = len(client.writes)
+    await device.set_limits(1, 70, 90)
+    assert client.writes[before:] == [(ig.PROBE_TARGET[0], ig.encode_limits(70, 90))]
+    await device.set_limits(1, None, 40)
+    assert client.writes[-1][1] == ig.encode_limits(None, 40)

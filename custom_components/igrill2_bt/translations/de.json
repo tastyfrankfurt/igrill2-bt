@@ -1,0 +1,99 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Weber iGrill hinzufügen",
+        "description": "Schalte das iGrill ein und schließe die Weber-App am Handy, da sich das iGrill nur mit einem Gerät gleichzeitig verbinden kann.",
+        "data": {
+          "address": "iGrill",
+          "name": "Name"
+        }
+      },
+      "confirm": {
+        "title": "{name} hinzufügen?",
+        "description": "Schließe zuerst die Weber-App am Handy, da sich das iGrill nur mit einem Gerät gleichzeitig verbinden kann.",
+        "data": {
+          "name": "Name"
+        }
+      }
+    },
+    "error": {
+      "not_found": "Home Assistant sieht dieses iGrill nicht als verbindbar. Prüfe, ob es eingeschaltet ist, in Reichweite des Home-Assistant-Bluetooth oder eines aktiven ESPHome-Proxys liegt und nicht mit der Weber-App verbunden ist.",
+      "cannot_connect": "Das iGrill wurde gefunden, aber die Verbindung ist fehlgeschlagen: {error}. Schließe die Weber-App auf allen Handys und versuche es erneut.",
+      "not_igrill": "Dieses Gerät scheint kein iGrill zu sein."
+    },
+    "abort": {
+      "already_configured": "Dieses iGrill ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Sekunden zwischen den Messungen"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "probe": {
+        "name": "Fühler {probe}"
+      }
+    },
+    "number": {
+      "target": {
+        "name": "Fühler {probe} Ziel"
+      },
+      "low": {
+        "name": "Fühler {probe} Untergrenze"
+      }
+    },
+    "button": {
+      "clear_target": {
+        "name": "Fühler {probe} Ziel löschen"
+      },
+      "acknowledge": {
+        "name": "Alarm quittieren"
+      }
+    },
+    "switch": {
+      "connection": {
+        "name": "Bluetooth-Verbindung"
+      }
+    },
+    "binary_sensor": {
+      "alarm": {
+        "name": "Fühler {probe} Alarm"
+      }
+    },
+    "select": {
+      "color": {
+        "name": "Fühler {probe} Farbe",
+        "state": {
+          "red": "Rot",
+          "blue": "Blau",
+          "green": "Grün",
+          "yellow": "Gelb"
+        }
+      }
+    }
+  },
+  "services": {
+    "set_limits": {
+      "name": "Grenzen einstellen",
+      "description": "Stellt das Ziel oder den Temperaturbereich eines Fühlers in einem Schritt ein.",
+      "fields": {
+        "upper": {
+          "name": "Obergrenze",
+          "description": "Das Ziel oder die Obergrenze des Bereichs, in der in Home Assistant angezeigten Einheit."
+        },
+        "lower": {
+          "name": "Untergrenze",
+          "description": "Die Untergrenze des Bereichs. Für ein festes Ziel weglassen oder 0 eingeben."
+        }
+      }
+    }
+  }
+}

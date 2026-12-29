@@ -19,6 +19,11 @@ For each iGrill:
 
 - **Probe 1-4** temperature sensors. A probe shows as unavailable while it is unplugged.
 - **Probe 1-4 target** numbers. Setting one stores the target on the iGrill itself.
+- **Probe 1-4 lower limit** numbers, to set a temperature range as in the Weber app.
+- **Probe 1-4 alarm** sensors: target reached, or above or below the range.
+- **Probe 1-4 color** selects, matching the sleeve on each probe.
+- **Clear target** and **Acknowledge alarm** buttons.
+- **Bluetooth connection** switch, to release the iGrill for the Weber app.
 - **Battery** level.
 
 Temperatures are in whatever unit the iGrill is set to (change it in the Weber
@@ -52,6 +57,17 @@ The integration comes with an **iGrill** dashboard card. It shows each probe's
 temperature, target and progress, plus the battery. Tap a probe to open a graph
 of its last hour (from Home Assistant's history), with the target as a dashed
 line; tap it again to close it.
+
+In a probe's panel you can pick its colour (red, blue, green, yellow) to match
+the sleeve on the probe. It is stored in Home Assistant, not on the iGrill.
+
+The speaker button turns on an optional alarm sound, remembered per browser or
+phone. It only plays while the card is open on screen; after reloading the page,
+tap the card once. For alerts with the app closed, use a Home Assistant
+automation on the alarm binary sensors.
+
+A probe's panel also offers core temperatures by meat and doneness, taken from
+the grill guide in Weber's app. Picking one fills the fields; **Set** sends it.
 
 There is nothing extra to install: the integration loads the card for you.
 After installing or updating, restart Home Assistant and refresh the browser

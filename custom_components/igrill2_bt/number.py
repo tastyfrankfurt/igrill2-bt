@@ -22,8 +22,9 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data
     async_add_entities(
-        IGrillTargetNumber(coordinator, probe)
+        cls(coordinator, probe)
         for probe in range(1, len(coordinator.data.targets) + 1)
+        for cls in (IGrillTargetNumber, IGrillLowNumber)
     )
 
 
@@ -57,5 +58,25 @@ class IGrillTargetNumber(IGrillEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         try:
             await self.coordinator.async_set_target(self._probe, round(value))
-        except IGrillError as err:
+        except (IGrillError, ValueError) as err:
+            raise HomeAssistantError(str(err)) from err
+
+
+class IGrillLowNumber(IGrillTargetNumber):
+    """Lower limit of a temperature range. Empty when off; entering 0 turns it off."""
+
+    _attr_translation_key = "low"
+
+    def __init__(self, coordinator: IGrillCoordinator, probe: int) -> None:
+        super().__init__(coordinator, probe)
+        self._attr_unique_id = f"{self._attr_unique_id.removesuffix('_target')}_low"
+
+    @property
+    def native_value(self) -> int | None:
+        return self.coordinator.data.lows[self._probe - 1]
+
+    async def async_set_native_value(self, value: float) -> None:
+        try:
+            await self.coordinator.async_set_low(self._probe, round(value) or None)
+        except (IGrillError, ValueError) as err:
             raise HomeAssistantError(str(err)) from err

@@ -62,6 +62,7 @@ async def test_setup_creates_entities(
         target1 = hass.states.get("number.smoker_probe_1_target")
         assert target1.attributes["unit_of_measurement"] == "°C"
         assert float(target1.state) == (74 if celsius else 70)
+        assert hass.states.get("number.smoker_probe_1_lower_limit").state == "unknown"
 
         device.is_connected = True
         await hass.services.async_call(
@@ -71,6 +72,43 @@ async def test_setup_creates_entities(
             blocking=True,
         )
         device.set_target.assert_awaited_once_with(3, written)
+
+        device.set_target.reset_mock()
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.smoker_probe_1_clear_target"},
+            blocking=True,
+        )
+        device.set_target.assert_awaited_once_with(1, None)
+
+        color = "select.smoker_probe_1_color"
+        assert hass.states.get(color).state == "red"
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": color, "option": "yellow"}, blocking=True
+        )
+
+        switch = "switch.smoker_bluetooth_connection"
+        device.disconnect.reset_mock()
+        await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+        device.disconnect.assert_awaited()
+        assert hass.states.get(switch).state == "off"
+        assert hass.states.get("sensor.smoker_probe_1").state == "unavailable"
+
+        # Still released after a reload, and nothing connects.
+        device.connect.reset_mock()
+        device.read.reset_mock()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(switch).state == "off"
+        device.connect.assert_not_awaited()
+        device.read.assert_not_awaited()
+        # The colour survives the reload and needs no connection.
+        assert hass.states.get(color).state == "yellow"
+
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+        await hass.async_block_till_done()
+        assert float(hass.states.get("sensor.smoker_probe_1").state) == (23 if celsius else 25)
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         device.disconnect.assert_awaited()

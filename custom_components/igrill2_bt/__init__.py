@@ -12,7 +12,14 @@ from .const import DOMAIN
 from .coordinator import IGrillCoordinator
 from .frontend import async_register_card
 
-PLATFORMS: list[Platform] = [Platform.NUMBER, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 
 type IGrillConfigEntry = ConfigEntry[IGrillCoordinator]
 
@@ -29,7 +36,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: IGrillConfigEntry) -> bo
     """Set up an iGrill from a config entry."""
     coordinator = IGrillCoordinator(hass, entry)
     # Raises ConfigEntryNotReady (and HA retries) if the iGrill is off or out of range.
-    await coordinator.async_config_entry_first_refresh()
+    await coordinator.async_load()
+    if coordinator.cached:
+        # Known iGrill: set up even if it is off or released to the app.
+        coordinator.data = coordinator.empty_data()
+        await coordinator.async_refresh()
+    else:
+        await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

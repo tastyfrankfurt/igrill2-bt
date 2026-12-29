@@ -1,0 +1,20 @@
+set_limits:
+  target:
+    entity:
+      integration: igrill2_bt
+      domain: number
+  fields:
+    upper:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 572
+          mode: box
+    lower:
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 572
+          mode: box

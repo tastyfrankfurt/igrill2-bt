@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.igrill2_bt.const import DOMAIN
-from custom_components.igrill2_bt.igrill_device import IGrillData
+from custom_components.igrill2_bt.coordinator import entry_store
+from custom_components.igrill2_bt.igrill_device import IGrillData, IGrillError
 
 ADDRESS = "70:91:8F:11:22:33"
 COORD = "custom_components.igrill2_bt.coordinator"
@@ -39,6 +42,9 @@ async def test_setup_creates_entities(
         connect=AsyncMock(),
         read=AsyncMock(return_value=data),
         set_target=AsyncMock(),
+        set_low=AsyncMock(),
+        set_limits=AsyncMock(),
+        acknowledge=AsyncMock(),
         disconnect=AsyncMock(),
         model="iGrill 2",
     )
@@ -82,6 +88,52 @@ async def test_setup_creates_entities(
         )
         device.set_target.assert_awaited_once_with(1, None)
 
+        # Both limits go out together, in the iGrill's own unit.
+        for lower, native_low in ((52, 52 if celsius else 126), (0, None)):
+            device.set_limits.reset_mock()
+            await hass.services.async_call(
+                DOMAIN,
+                "set_limits",
+                {"entity_id": "number.smoker_probe_1_target", "upper": 63, "lower": lower},
+                blocking=True,
+            )
+            device.set_limits.assert_awaited_once_with(1, native_low, written)
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN,
+                "set_limits",
+                {"entity_id": "number.smoker_probe_1_target", "upper": 900},
+                blocking=True,
+            )
+
+        # 0 turns the lower limit off, also when it arrives converted to 32 °F.
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": "number.smoker_probe_1_lower_limit", "value": 0},
+            blocking=True,
+        )
+        device.set_low.assert_awaited_once_with(1, None)
+
+        # The acknowledgement is kept by the integration and survives a dropped link.
+        coordinator = entry.runtime_data
+        device.read.return_value = replace(data, probes=[target, None, 90, None])
+        await coordinator.async_refresh()
+        alarm = "binary_sensor.smoker_probe_1_alarm"
+        assert hass.states.get(alarm).state == "on"
+        assert hass.states.get(alarm).attributes["acknowledged"] is False
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.smoker_acknowledge_alarm"}, blocking=True
+        )
+        assert hass.states.get(alarm).attributes["acknowledged"] is True
+        device.read.side_effect = IGrillError("read", "dropped")
+        await coordinator.async_refresh()
+        assert hass.states.get(alarm).state == "unavailable"
+        device.read.side_effect = None
+        await coordinator.async_refresh()
+        assert hass.states.get(alarm).attributes["acknowledged"] is True
+        device.read.return_value = data
+
         color = "select.smoker_probe_1_color"
         assert hass.states.get(color).state == "red"
         await hass.services.async_call(
@@ -112,3 +164,8 @@ async def test_setup_creates_entities(
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         device.disconnect.assert_awaited()
+
+        # Removing the iGrill also removes what was remembered about it.
+        assert await entry_store(hass, entry.entry_id).async_load()
+        assert await hass.config_entries.async_remove(entry.entry_id)
+        assert await entry_store(hass, entry.entry_id).async_load() is None

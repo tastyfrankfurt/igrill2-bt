@@ -444,6 +444,10 @@ class IGrillDevice:
 
         await self._change_limits(probe, change)
 
+    async def set_limits(self, probe: int, low: int | None, target: int) -> None:
+        """Replace both limits in one write; low None makes it a fixed target."""
+        await self._change_limits(probe, lambda _low, _target: (low, target))
+
     async def _change_limits(
         self,
         probe: int,
@@ -469,6 +473,9 @@ class IGrillDevice:
 
         Byte 2 of the configuration value (byte 0 is the unit) is the flag. It is
         cleared again so that the next acknowledge is a change.
+
+        Writing byte 0 switches the unit, and the v202 can report the wrong one
+        there, so on that model the unit comes from the probe readings instead.
         """
         async with self._lock:
             client = self._require_client()
@@ -479,6 +486,12 @@ class IGrillDevice:
                     config = bytearray(await client.read_gatt_char(self._unit_char))
                     if len(config) < 3:
                         raise IGrillError("write", "This iGrill cannot acknowledge alarms")
+                    if self.model == V202_MODEL:
+                        celsius = probe_unit(
+                            self.model, [await client.read_gatt_char(c) for c in self._probe_chars]
+                        )
+                        if celsius is not None:
+                            config[0] = int(celsius)
                     for flag in (1, 0):
                         config[2] = flag
                         await client.write_gatt_char(self._unit_char, bytes(config), response=True)

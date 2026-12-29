@@ -9,7 +9,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
-from .coordinator import IGrillCoordinator
+from .coordinator import IGrillCoordinator, entry_store
 from .frontend import async_register_card
 
 PLATFORMS: list[Platform] = [
@@ -63,6 +63,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: IGrillConfigEntry) -> b
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         await entry.runtime_data.async_shutdown()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: IGrillConfigEntry) -> None:
+    """Delete what was remembered about a removed iGrill."""
+    await entry_store(hass, entry.entry_id).async_remove()
 
 
 async def _async_reload(hass: HomeAssistant, entry: IGrillConfigEntry) -> None:

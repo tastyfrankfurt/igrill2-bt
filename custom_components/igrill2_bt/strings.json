@@ -79,5 +79,21 @@
         }
       }
     }
+  },
+  "services": {
+    "set_limits": {
+      "name": "Set limits",
+      "description": "Sets a probe's target, or a temperature range, in one step.",
+      "fields": {
+        "upper": {
+          "name": "Upper limit",
+          "description": "The target, or the upper limit of a range, in the unit shown in Home Assistant."
+        },
+        "lower": {
+          "name": "Lower limit",
+          "description": "The lower limit of a range. Leave out, or enter 0, for a fixed target."
+        }
+      }
+    }
   }
 }

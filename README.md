@@ -21,7 +21,10 @@ For each iGrill:
 - **Probe 1-4 target** numbers. Setting one stores the target on the iGrill itself.
 - **Probe 1-4 lower limit** numbers, to set a temperature range as in the Weber app.
 - **Probe 1-4 alarm** sensors: target reached, or above or below the range.
+  "Below" only counts once the probe has been up to the lower limit, so cold
+  food does not set it off.
 - **Probe 1-4 color** selects, matching the sleeve on each probe.
+- An **igrill2_bt.set_limits** action that sets a target or a whole range in one step.
 - **Clear target** and **Acknowledge alarm** buttons.
 - **Bluetooth connection** switch, to release the iGrill for the Weber app.
 - **Battery** level.

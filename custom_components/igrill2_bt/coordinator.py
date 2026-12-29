@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
 from datetime import timedelta
 
 from bleak_retry_connector import close_stale_connections_by_address
@@ -21,10 +22,16 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .alarm import ProbeAlarm
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .igrill_device import IGrillData, IGrillDevice, IGrillError, ProbeUnitConflict
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def entry_store(hass: HomeAssistant, entry_id: str) -> Store[dict]:
+    """Where the switch and model of one iGrill are remembered."""
+    return Store(hass, 1, f"{DOMAIN}.{entry_id}")
 
 
 class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
@@ -42,8 +49,10 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
         self._io_lock = asyncio.Lock()
         # Remembers the switch and the model, so the entities (and the switch)
         # exist after a restart without talking to the iGrill.
-        self._store: Store[dict] = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
+        self._store = entry_store(hass, entry.entry_id)
         self._cache: dict = {}
+        # Alarm state by probe index. Kept here so every dashboard sees the same.
+        self.alarms: defaultdict[int, ProbeAlarm] = defaultdict(ProbeAlarm)
         interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         super().__init__(
             hass,
@@ -135,6 +144,10 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
             if not self.enabled:
                 return self.empty_data()
             data = await self._poll()
+        for index, (temp, low, target) in enumerate(
+            zip(data.probes, data.lows, data.targets, strict=True)
+        ):
+            self.alarms[index].update(temp, low, target)
         await self.async_remember(data)
         return data
 
@@ -187,10 +200,19 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
         await self.device.set_low(probe, value)
         await self.async_request_refresh()
 
+    async def async_set_limits(self, probe: int, low: int | None, target: int) -> None:
+        if self.device is None or not self.device.is_connected:
+            raise IGrillError("write", "iGrill is not connected")
+        await self.device.set_limits(probe, low, target)
+        await self.async_request_refresh()
+
     async def async_acknowledge(self) -> None:
         if self.device is None or not self.device.is_connected:
             raise IGrillError("write", "iGrill is not connected")
         await self.device.acknowledge()
+        for alarm in self.alarms.values():
+            alarm.acknowledged = alarm.reason is not None
+        self.async_update_listeners()
 
     async def async_shutdown(self) -> None:
         await super().async_shutdown()

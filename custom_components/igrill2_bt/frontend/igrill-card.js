@@ -259,7 +259,6 @@ class IGrillCard extends HTMLElement {
     this._selected = null;
     this._history = {};
     this._draft = null;
-    this._acked = new Set();
     this._connecting = false;
     this._soundOn = soundWanted();
     this._alarmOpen = false;
@@ -455,6 +454,11 @@ class IGrillCard extends HTMLElement {
     return state?.state === "on" ? state.attributes.reason || "reached" : null;
   }
 
+  /** Kept by the integration, so it holds after a reload and on every device. */
+  _isAcked(probe) {
+    return this._hass.states[probe.alarm]?.attributes?.acknowledged === true;
+  }
+
   _tile(probe) {
     const s = this._hass.states[probe.entity];
     const name = escapeHtml(probe.name || `${T.probe} ${probe.number}`);
@@ -475,7 +479,7 @@ class IGrillCard extends HTMLElement {
       "tile",
       plugged ? "" : "unplugged",
       alarm ? "alarm" : "",
-      alarm && this._acked.has(probe.alarm) ? "acked" : "",
+      alarm && this._isAcked(probe) ? "acked" : "",
       selected ? "selected" : "",
     ].join(" ");
     return `
@@ -492,11 +496,8 @@ class IGrillCard extends HTMLElement {
     let open = false;
     for (const probe of this._probes) {
       const reason = this._alarm(probe);
-      if (!reason) {
-        this._acked.delete(probe.alarm);
-        continue;
-      }
-      const acked = this._acked.has(probe.alarm);
+      if (!reason) continue;
+      const acked = this._isAcked(probe);
       open ||= !acked;
       const text = { above: T.above, below: T.below, reached: T.reached }[reason];
       rows.push(
@@ -547,8 +548,6 @@ class IGrillCard extends HTMLElement {
     if (!this._ack) return;
     try {
       await this._call("button", "press", this._ack);
-      this._probes.filter((p) => this._alarm(p)).forEach((p) => this._acked.add(p.alarm));
-      this._render();
     } catch (err) {
       this._fail(err);
     }
@@ -564,8 +563,9 @@ class IGrillCard extends HTMLElement {
     const { low, target } = this._limits(probe);
     return {
       mode: low === null ? "fixed" : "range",
-      low: low ?? "",
-      target: target ?? "",
+      // Whole degrees only; a converted unit can come with decimals.
+      low: low === null ? "" : Math.round(low),
+      target: target === null ? "" : Math.round(target),
       message: "",
     };
   }
@@ -663,12 +663,6 @@ class IGrillCard extends HTMLElement {
     d.message = T.presetFilled;
   }
 
-  async _clear(probe) {
-    if (probe.clear) return this._call("button", "press", probe.clear);
-    if (probe.low) await this._call("number", "set_value", probe.low, { value: 0 });
-    return undefined;
-  }
-
   async _run(action) {
     const draft = this._draft;
     draft.busy = true;
@@ -705,20 +699,17 @@ class IGrillCard extends HTMLElement {
       this._renderEditor();
       return;
     }
-    await this._run(async () => {
-      // Clear first, so old limits cannot conflict with the new ones.
-      await this._clear(probe);
-      await this._call("number", "set_value", probe.target, { value: high });
-      // 0 means "no lower limit".
-      if (range && low > 0) await this._call("number", "set_value", probe.low, { value: low });
-    });
+    // Both limits in one write, so a dropped link cannot lose the old target.
+    // A lower limit of 0 means "no lower limit".
+    const limits = range && low > 0 ? { upper: high, lower: low } : { upper: high };
+    await this._run(() => this._call(DOMAIN, "set_limits", probe.target, limits));
   }
 
   async _clearLimits() {
     const probe = this._selectedProbe();
     if (!probe?.clear || !this._draft || this._draft.busy) return;
     await this._run(async () => {
-      await this._clear(probe);
+      await this._call("button", "press", probe.clear);
       this._draft.low = this._draft.target = "";
     });
   }

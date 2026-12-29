@@ -79,5 +79,21 @@
         }
       }
     }
+  },
+  "services": {
+    "set_limits": {
+      "name": "Grenzen einstellen",
+      "description": "Stellt das Ziel oder den Temperaturbereich eines Fühlers in einem Schritt ein.",
+      "fields": {
+        "upper": {
+          "name": "Obergrenze",
+          "description": "Das Ziel oder die Obergrenze des Bereichs, in der in Home Assistant angezeigten Einheit."
+        },
+        "lower": {
+          "name": "Untergrenze",
+          "description": "Die Untergrenze des Bereichs. Für ein festes Ziel weglassen oder 0 eingeben."
+        }
+      }
+    }
   }
 }

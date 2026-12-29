@@ -11,6 +11,7 @@ from bleak.exc import BleakError
 from custom_components.igrill2_bt import igrill_device as ig
 
 V2_SERVICE = "a5c50000-f186-4bd6-97f2-7ebacba0d708"
+V202_SERVICE = "ada7590f-2e6d-469e-8f7b-1822b386a5e9"
 
 
 def test_decode_temperature() -> None:
@@ -18,6 +19,29 @@ def test_decode_temperature() -> None:
     assert ig.decode_temperature(bytes([0x2C, 0x01])) == 300
     assert ig.decode_temperature(bytes([0x30, 0xF8])) is None
     assert ig.decode_temperature(b"\x01") is None
+
+
+@pytest.mark.parametrize(
+    ("readings", "expected"),
+    [
+        (["30f800", "150080"], True),
+        (["470000", "30f880"], False),
+        (["30f880", "30f880"], True),
+        (["30f800"], False),
+        (["1500", "15000000"], None),
+        (["1500", "30f800"], None),
+        (["150080", "30f800"], True),
+        ([], None),
+    ],
+)
+def test_v202_probe_unit(readings: list[str], expected: bool | None) -> None:
+    payloads = [bytearray.fromhex(raw) for raw in readings]
+    assert ig.probe_unit(ig.V202_MODEL, payloads) is expected
+
+
+def test_conflicting_connected_units() -> None:
+    with pytest.raises(ig.ProbeUnitConflict):
+        ig.probe_unit(ig.V202_MODEL, [bytearray.fromhex("150080"), bytearray.fromhex("470000")])
 
 
 def test_target_round_trip() -> None:
@@ -116,6 +140,60 @@ async def test_fahrenheit() -> None:
     device = ig.IGrillDevice(MagicMock(address="AA:BB"))
     await device.connect(client)
     assert (await device.read()).celsius is False
+
+
+@pytest.mark.parametrize("service", list(ig.MODELS))
+async def test_unit_characteristic_fallback(service: str) -> None:
+    # Non-v202 models may use a third byte for unrelated data.
+    payload = b"\x15\x00" if service == V202_SERVICE else b"\x15\x00\x00"
+    client = FakeClient(_values(**{ig.PROBE_TEMPERATURE[0]: payload}), service_uuid=service)
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+    data = await device.read()
+    assert data.celsius is True
+    assert data.probes[0] == 21
+
+
+async def test_v202_stale_unit_uses_celsius_probe_flag() -> None:
+    client = FakeClient(
+        _values(
+            **{
+                ig.TEMPERATURE_UNIT: bytes([0x00, 0x0A, 0x00, 0x00, 0x02]),
+                ig.PROBE_TEMPERATURE[0]: bytes([0x15, 0x00, 0x80]),
+                ig.PROBE_TEMPERATURE[1]: bytes([0x30, 0xF8, 0x80]),
+                ig.PROBE_TEMPERATURE[2]: bytes([0x30, 0xF8, 0x80]),
+                ig.PROBE_TEMPERATURE[3]: bytes([0x30, 0xF8, 0x80]),
+            }
+        ),
+        service_uuid=V202_SERVICE,
+    )
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+
+    data = await device.read()
+    assert data.celsius is True
+    assert data.probes == [21, None, None, None]
+
+
+async def test_probe_flag_overrides_unit_characteristic() -> None:
+    client = FakeClient(
+        _values(
+            **{
+                ig.TEMPERATURE_UNIT: b"\x01",
+                ig.PROBE_TEMPERATURE[0]: bytes([0x47, 0x00, 0x00]),
+                ig.PROBE_TEMPERATURE[1]: bytes([0x30, 0xF8, 0x00]),
+                ig.PROBE_TEMPERATURE[2]: bytes([0x30, 0xF8, 0x00]),
+                ig.PROBE_TEMPERATURE[3]: bytes([0x30, 0xF8, 0x00]),
+            }
+        ),
+        service_uuid=V202_SERVICE,
+    )
+    device = ig.IGrillDevice(MagicMock(address="AA:BB"))
+    await device.connect(client)
+
+    data = await device.read()
+    assert data.celsius is False
+    assert data.probes == [71, None, None, None]
 
 
 async def test_unknown_device_is_rejected() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -14,7 +15,13 @@ ADDRESS = "70:91:8F:11:22:33"
 COORD = "custom_components.igrill2_bt.coordinator"
 
 
-async def test_setup_creates_entities(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize(
+    ("celsius", "reading", "target", "written"),
+    [(True, 23, 74, 63), (False, 77, 158, 145)],
+)
+async def test_setup_creates_entities(
+    hass: HomeAssistant, celsius: bool, reading: int, target: int, written: int
+) -> None:
     hass.config.components.add("bluetooth")
     entry = MockConfigEntry(domain=DOMAIN, data={"address": ADDRESS, "name": "Smoker"})
     entry.add_to_hass(hass)
@@ -22,10 +29,10 @@ async def test_setup_creates_entities(hass: HomeAssistant) -> None:
     data = IGrillData(
         model="iGrill 2",
         firmware="1.6.2",
-        celsius=True,
+        celsius=celsius,
         battery=87,
-        probes=[23, None, 90, None],
-        targets=[74, None, None, None],
+        probes=[reading, None, 90, None],
+        targets=[target, None, None, None],
     )
     device = MagicMock(
         is_connected=False,
@@ -48,11 +55,13 @@ async def test_setup_creates_entities(hass: HomeAssistant) -> None:
         await hass.async_block_till_done()
 
         probe1 = hass.states.get("sensor.smoker_probe_1")
-        assert probe1.state == "23"
+        assert float(probe1.state) == (23 if celsius else 25)
         assert probe1.attributes["unit_of_measurement"] == "°C"
         assert hass.states.get("sensor.smoker_probe_2").state == "unavailable"
         assert hass.states.get("sensor.smoker_battery").state == "87"
-        assert hass.states.get("number.smoker_probe_1_target").state == "74"
+        target1 = hass.states.get("number.smoker_probe_1_target")
+        assert target1.attributes["unit_of_measurement"] == "°C"
+        assert float(target1.state) == (74 if celsius else 70)
 
         device.is_connected = True
         await hass.services.async_call(
@@ -61,7 +70,7 @@ async def test_setup_creates_entities(hass: HomeAssistant) -> None:
             {"entity_id": "number.smoker_probe_3_target", "value": 63},
             blocking=True,
         )
-        device.set_target.assert_awaited_once_with(3, 63)
+        device.set_target.assert_awaited_once_with(3, written)
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         device.disconnect.assert_awaited()

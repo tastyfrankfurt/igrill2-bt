@@ -11,6 +11,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.igrill2_bt.const import DOMAIN
 from custom_components.igrill2_bt.coordinator import IGrillCoordinator
+from custom_components.igrill2_bt.igrill_device import IGrillData, ProbeUnitConflict
 
 ADDRESS = "70:91:8F:11:22:33"
 COORD = "custom_components.igrill2_bt.coordinator"
@@ -54,3 +55,19 @@ async def test_advert_after_drop_triggers_refresh(hass: HomeAssistant) -> None:
         coordinator._disconnected_at = 5.0
         coordinator._on_advertisement(MagicMock(), MagicMock())
         refresh.assert_called_once()
+
+
+async def test_conflicting_units_retry_without_disconnect(hass: HomeAssistant) -> None:
+    coordinator = _coordinator(hass)
+    data = IGrillData("iGrill 2 (v202)", None, True, 80, [21], [74])
+    device = MagicMock(
+        is_connected=True,
+        read=AsyncMock(side_effect=[ProbeUnitConflict("read", "mixed units"), data]),
+        disconnect=AsyncMock(),
+    )
+    coordinator.device = device
+
+    with pytest.raises(UpdateFailed, match="mixed units"):
+        await coordinator._async_update_data()
+    device.disconnect.assert_not_awaited()
+    assert await coordinator._async_update_data() is data

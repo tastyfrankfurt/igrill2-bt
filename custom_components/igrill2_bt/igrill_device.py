@@ -57,10 +57,12 @@ PROBE_TARGET = [
     "06ef0009-2e06-4b79-9e33-fce2c42805ec",
 ]
 
+V202_MODEL = "iGrill 2 (v202)"
+
 # Temperature service UUID -> (model name, number of probes)
 MODELS: dict[str, tuple[str, int]] = {
     "a5c50000-f186-4bd6-97f2-7ebacba0d708": ("iGrill 2", 4),
-    "ada7590f-2e6d-469e-8f7b-1822b386a5e9": ("iGrill 2 (v202)", 4),
+    "ada7590f-2e6d-469e-8f7b-1822b386a5e9": (V202_MODEL, 4),
     "6e910000-58dc-41c7-943f-518b278cea88": ("iGrill 3", 4),
     "63c70000-4a82-4261-95ff-92cf32477861": ("iGrill mini", 1),
     "9d610c43-ae1d-41a9-9b09-3c7ecd5c6035": ("iGrill mini 2", 1),
@@ -70,6 +72,8 @@ MODELS: dict[str, tuple[str, int]] = {
 }
 
 NO_PROBE = 63536
+# Bit 7 of byte 2 in a 3-byte probe reading is set when the payload is in Celsius.
+PROBE_CELSIUS_BIT = 0x80
 
 # Seconds before a pairing attempt, or one round of GATT reads/writes, is given up.
 PAIR_TIMEOUT = 20
@@ -112,6 +116,24 @@ def decode_temperature(raw: bytes | bytearray) -> int | None:
         return None
     value = struct.unpack_from("<H", raw)[0]
     return None if value == NO_PROBE else value
+
+
+class ProbeUnitConflict(IGrillError):
+    """Probe readings in a single poll disagree about the temperature unit."""
+
+
+def probe_unit(model: str, readings: list[bytearray]) -> bool | None:
+    """Return True for Celsius, False for Fahrenheit, or None for the unit characteristic."""
+    # Only the v202 has verified three-byte readings in both units. Remove this
+    # guard if the other models confirm the same flag layout in both units.
+    if model != V202_MODEL:
+        return None
+
+    connected = [raw for raw in readings if decode_temperature(raw) is not None]
+    units = {bool(raw[2] & PROBE_CELSIUS_BIT) for raw in (connected or readings) if len(raw) == 3}
+    if len(units) > 1:
+        raise ProbeUnitConflict("read", "Conflicting iGrill probe temperature units")
+    return next(iter(units), None)
 
 
 def decode_target(raw: bytes | bytearray) -> int | None:
@@ -349,22 +371,24 @@ class IGrillDevice:
             client = self._require_client()
             try:
                 async with asyncio.timeout(STEP_TIMEOUT):
-                    await self._read_unit()
                     battery = None
                     if self._battery_char is not None:
                         raw = await client.read_gatt_char(self._battery_char)
                         battery = raw[0] if raw else None
-                    probes = [
-                        decode_temperature(await client.read_gatt_char(c))
-                        for c in self._probe_chars
-                    ]
+                    raw_probes = [await client.read_gatt_char(c) for c in self._probe_chars]
+                    assert self.model is not None
+                    celsius = probe_unit(self.model, raw_probes)
+                    if celsius is None:
+                        await self._read_unit()
+                    else:
+                        self.celsius = celsius
+                    probes = [decode_temperature(raw) for raw in raw_probes]
                     targets = [
                         decode_target(await client.read_gatt_char(c)) if c is not None else None
                         for c in self._target_chars
                     ]
             except (BleakError, TimeoutError) as err:
                 raise IGrillError("read", f"Reading the iGrill failed: {_describe(err)}") from err
-        assert self.model is not None
         return IGrillData(
             model=self.model,
             firmware=self.firmware,

@@ -20,7 +20,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL, DOMAIN
-from .igrill_device import IGrillData, IGrillDevice, IGrillError
+from .igrill_device import IGrillData, IGrillDevice, IGrillError, ProbeUnitConflict
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,6 +77,9 @@ class IGrillCoordinator(DataUpdateCoordinator[IGrillData]):
         assert self.device is not None
         try:
             return await self.device.read()
+        except ProbeUnitConflict as err:
+            # A unit change can span sequential reads on a healthy connection.
+            raise UpdateFailed(str(err)) from err
         except IGrillError as err:
             await self.device.disconnect()
             raise UpdateFailed(str(err)) from err
